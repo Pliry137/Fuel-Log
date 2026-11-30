@@ -118,7 +118,7 @@ Other rules:
       body: JSON.stringify({
         // Images need real vision accuracy (label transcription) — use sonnet.
         // Plain-text lookups ("6 oz salmon") are easy — haiku is fine and cheaper.
-        model: image ? 'claude-sonnet-4-5' : 'claude-haiku-4-5',
+        model: image ? 'claude-sonnet-5-5' : 'claude-haiku-4-5',
         max_tokens: 600,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }],
@@ -247,7 +247,7 @@ Respond ONLY with valid JSON (no markdown, no code fence) in this exact shape:
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
+        model: 'claude-sonnet-5-5',
         max_tokens: 1600,
         system: systemPrompt,
         messages: [{ role: 'user', content: [{ type: 'text', text: `Client data digest:\n${JSON.stringify(digest)}` }] }],
