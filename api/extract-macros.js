@@ -118,8 +118,11 @@ Other rules:
       body: JSON.stringify({
         // Images need real vision accuracy (label transcription) — use sonnet.
         // Plain-text lookups ("6 oz salmon") are easy — haiku is fine and cheaper.
-        model: image ? 'claude-sonnet-4-5' : 'claude-haiku-4-5',
-        max_tokens: 600,
+        model: image ? 'claude-sonnet-5-5' : 'claude-haiku-4-5',
+        // Sonnet 5.5 thinks by default and thinking counts against max_tokens.
+        // between_tools turns off up-front thinking (haiku rejects the field).
+        ...(image ? { thinking: { type: 'between_tools' } } : {}),
+        max_tokens: image ? 2000 : 600,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }],
       }),
@@ -135,6 +138,7 @@ Other rules:
     try {
       return res.json(JSON.parse(cleaned));
     } catch {
+      console.error('Extract non-JSON:', data.stop_reason, JSON.stringify(data.usage), cleaned.slice(0, 500));
       return res.status(502).json({ error: 'AI returned non-JSON', raw: cleaned });
     }
   } catch (e) {
@@ -247,8 +251,9 @@ Respond ONLY with valid JSON (no markdown, no code fence) in this exact shape:
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 1600,
+        model: 'claude-sonnet-5-5',
+        thinking: { type: 'between_tools' },
+        max_tokens: 4000,
         system: systemPrompt,
         messages: [{ role: 'user', content: [{ type: 'text', text: `Client data digest:\n${JSON.stringify(digest)}` }] }],
       }),
@@ -266,6 +271,7 @@ Respond ONLY with valid JSON (no markdown, no code fence) in this exact shape:
       if (!Array.isArray(parsed.suggestions)) throw new Error('bad shape');
       return res.json(parsed);
     } catch {
+      console.error('Coach non-JSON:', data.stop_reason, JSON.stringify(data.usage), cleaned.slice(0, 500));
       return res.status(502).json({ error: 'AI returned non-JSON', raw: cleaned });
     }
   } catch (e) {
