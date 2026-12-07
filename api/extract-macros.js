@@ -3,6 +3,15 @@ const { db } = require('./_db');
 
 const RATE_LIMIT_PER_MIN = 30; // max AI calls per IP per minute
 
+// Daily ceilings on Anthropic calls, so a bug or abuse can't run up the bill.
+// Days roll over at midnight UTC. Override with env vars on Vercel.
+const capFromEnv = (name, fallback) => {
+  const n = parseInt(process.env[name], 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+const DAILY_CAP_PER_USER = capFromEnv('AI_DAILY_CAP_PER_USER', 60);
+const DAILY_CAP_TOTAL = capFromEnv('AI_DAILY_CAP_TOTAL', 200);
+
 // Pull the JSON object out of a model reply that may have preamble/postamble.
 // Sonnet narrates more than haiku; requiring the WHOLE reply to be JSON caused
 // "AI returned non-JSON" failures even when valid JSON was present.
@@ -27,6 +36,28 @@ async function checkRateLimit(req) {
     await db.from('ai_rate_limits').upsert({ ip, window_start: now.toISOString(), count: 1 });
   }
   return { ok: true };
+}
+
+// Counts today's AI calls for this user and for everyone. Fails OPEN on a
+// database error (the per-minute limit and max_tokens still apply) so a
+// Supabase hiccup doesn't take AI logging down.
+async function checkDailyCap(user) {
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    const { data, error } = await db.from('ai_daily_usage').select('user_id, count').eq('day', day);
+    if (error) throw new Error(error.message);
+    const rows = data || [];
+    const total = rows.reduce((n, r) => n + (r.count || 0), 0);
+    const mine = rows.find(r => r.user_id === user.id)?.count || 0;
+    if (mine >= DAILY_CAP_PER_USER) return { ok: false, error: `Daily AI limit reached (${DAILY_CAP_PER_USER} per day). Resets at midnight UTC.` };
+    if (total >= DAILY_CAP_TOTAL) return { ok: false, error: `Daily AI limit reached for the app (${DAILY_CAP_TOTAL} per day). Resets at midnight UTC.` };
+    const { error: upErr } = await db.from('ai_daily_usage').upsert({ user_id: user.id, day, count: mine + 1 });
+    if (upErr) throw new Error(upErr.message);
+    return { ok: true };
+  } catch (e) {
+    console.error('Daily cap check failed (allowing call):', e.message);
+    return { ok: true };
+  }
 }
 
 async function handler(req, res) {
@@ -57,6 +88,8 @@ async function handler(req, res) {
     res.setHeader('Retry-After', String(rl.retryAfter));
     return res.status(429).json({ error: `Rate limit: ${RATE_LIMIT_PER_MIN}/min. Wait ${rl.retryAfter}s.` });
   }
+  const cap = await checkDailyCap(user);
+  if (!cap.ok) return res.status(429).json({ error: cap.error });
 
   // action=coach → AI coaching suggestions from a client-built data digest.
   // Folded into this function to stay under the Vercel Hobby 12-function cap.
