@@ -13,6 +13,41 @@ export const cleanBarcode = (raw) => {
   return [8, 12, 13, 14].includes(digits.length) ? digits : null;
 };
 
+// Product number (GTIN) carried inside a 2D code (QR or Data Matrix), or null.
+// Most QR codes on packaging are plain marketing links with no product number
+// in them, and those return null. Two GS1 formats do carry one:
+//   Digital Link URL:  https://brand.example/01/09506000134352/10/LOT42
+//   Element string:    (01)09506000134352(17)271231  or  0109506000134352...
+export const gtinFrom2D = (raw) => {
+  const text = String(raw ?? "").trim();
+  let gtin = null;
+  const link = /^https?:\/\/[^\s]*?\/01\/(\d{8,14})(?=[\/?#]|$)/i.exec(text);
+  if (link) gtin = link[1];
+  else {
+    // Drop a leading symbology identifier (]d2, ]Q3) or FNC1 separator if the decoder left one.
+    const el = /^(?:\][A-Za-z]\d)?\x1d?(?:\(01\)|01)(\d{14})/.exec(text);
+    if (el) gtin = el[1];
+  }
+  if (!gtin) return null;
+  // A 14-digit GTIN for a single retail item is the 13-digit barcode with a
+  // leading zero. Product databases index the 13-digit form.
+  if (gtin.length === 14 && gtin[0] === "0") gtin = gtin.slice(1);
+  return cleanBarcode(gtin);
+};
+
+const TWO_D = new Set(["qr_code", "data_matrix", "micro_qr_code", "rm_qr_code"]);
+
+// One detected code from the scanner -> { code } when it holds a product
+// number, { noProduct: true } for a 2D code without one, otherwise {}.
+export const readScan = (rawValue, format) => {
+  if (TWO_D.has(format)) {
+    const code = gtinFrom2D(rawValue);
+    return code ? { code } : { noProduct: true };
+  }
+  const code = cleanBarcode(rawValue);
+  return code ? { code } : {};
+};
+
 const num = (v) => {
   const n = typeof v === "string" ? parseFloat(v) : v;
   return Number.isFinite(n) ? n : null;
