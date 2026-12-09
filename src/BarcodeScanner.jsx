@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BarcodeDetector, prepareZXingModule } from "barcode-detector/ponyfill";
 import wasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
-import { cleanBarcode } from "./lib/barcode.js";
+import { cleanBarcode, readScan } from "./lib/barcode.js";
 
 // Serve the decoder from our own build instead of the library's default CDN.
 prepareZXingModule({
@@ -18,6 +18,8 @@ export default function BarcodeScanner({ onDetected, onClose }) {
   const videoRef = useRef(null);
   const [cameraError, setCameraError] = useState("");
   const [manual, setManual] = useState("");
+  // True after the camera reads a QR code that has no product number in it.
+  const [noProduct, setNoProduct] = useState(false);
 
   useEffect(() => {
     let stream = null;
@@ -44,16 +46,20 @@ export default function BarcodeScanner({ onDetected, onClose }) {
         video.srcObject = stream;
         await video.play().catch(() => {});
 
-        const detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e"] });
+        const detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "qr_code", "data_matrix"] });
         timer = setInterval(async () => {
           if (busy || stopped || video.readyState < 2) return;
           busy = true;
           try {
             const found = await detector.detect(video);
-            const code = found.map((f) => cleanBarcode(f.rawValue)).find(Boolean);
+            const reads = found.map((f) => readScan(f.rawValue, f.format));
+            const code = reads.map((r) => r.code).find(Boolean);
             if (code && !stopped) {
               stop();
               onDetected(code);
+            } else if (!stopped) {
+              // A QR code with no product number: say so and keep scanning.
+              setNoProduct(reads.some((r) => r.noProduct));
             }
           } catch {
             // A failed frame is normal (blur, glare). Keep scanning.
@@ -88,7 +94,9 @@ export default function BarcodeScanner({ onDetected, onClose }) {
             <div style={{ position: "absolute", left: "8%", right: "8%", top: "50%", height: 2, background: "rgba(180,205,133,0.85)" }} />
           </div>
         )}
-        {!cameraError && <div style={{ fontSize: 11, color: "#8b8c7f", marginBottom: 14 }}>Hold the barcode on the line. It reads on its own.</div>}
+        {!cameraError && (noProduct
+          ? <div style={{ fontSize: 11, color: "#e0b46a", marginBottom: 14, lineHeight: 1.5 }}>That QR code is a web link with no product number in it. Scan the striped barcode instead.</div>
+          : <div style={{ fontSize: 11, color: "#8b8c7f", marginBottom: 14 }}>Hold the barcode or QR code on the line. It reads on its own.</div>)}
 
         <div style={{ fontSize: 10, color: "#8b8c7f", letterSpacing: 2, marginBottom: 4 }}>OR TYPE THE NUMBER</div>
         <input
