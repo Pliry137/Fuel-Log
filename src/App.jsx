@@ -1529,22 +1529,24 @@ export default function FoodTracker() {
                 </div>
               </div>
             )}
-            <div style={{ marginBottom: 10, position: "relative" }}>
+            <div style={{ marginBottom: 10 }}>
               <div style={{ fontSize: 10, color: "#8b8c7f", marginBottom: 4 }}>FOOD NAME</div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input type="text" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} onKeyDown={e => e.key === "Enter" && handleLookup()} placeholder="e.g. 6 oz salmon" style={{ ...inputStyle, flex: 1 }} autoComplete="off" />
-                <button onClick={handleLookup} disabled={lookingUp || !form.name} style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, padding: "0 12px", fontFamily: "inherit", fontSize: 11, cursor: lookingUp ? "default" : "pointer", whiteSpace: "nowrap" }}>
+              {/* Text box gets the full width; lookup buttons sit in a row below it. Suggestions drop below both so the buttons stay tappable. */}
+              <div style={{ position: "relative" }}>
+                  <input type="text" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} onKeyDown={e => e.key === "Enter" && handleLookup()} placeholder="e.g. 6 oz salmon" style={inputStyle} autoComplete="off" />
+              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <button onClick={handleLookup} disabled={lookingUp || !form.name} style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, flex: 1, padding: "11px 0", fontFamily: "inherit", fontSize: 13, cursor: lookingUp ? "default" : "pointer", whiteSpace: "nowrap" }}>
                   {lookingUp ? "..." : "AI"}
                 </button>
-                <label style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, padding: "8px 10px", fontFamily: "inherit", fontSize: 11, cursor: lookingUp ? "default" : "pointer", whiteSpace: "nowrap", display: "flex", alignItems: "center" }}>
+                <label style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, flex: 1, justifyContent: "center", padding: "11px 0", fontFamily: "inherit", fontSize: 13, cursor: lookingUp ? "default" : "pointer", whiteSpace: "nowrap", display: "flex", alignItems: "center" }}>
                   📷
                   <input type="file" accept="image/*" capture="environment" onChange={handlePhotoUpload} disabled={lookingUp} style={{ display: "none" }} />
                 </label>
-                <label style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, padding: "8px 10px", fontFamily: "inherit", fontSize: 11, cursor: lookingUp ? "default" : "pointer", whiteSpace: "nowrap", display: "flex", alignItems: "center" }}>
+                <label style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, flex: 1, justifyContent: "center", padding: "11px 0", fontFamily: "inherit", fontSize: 13, cursor: lookingUp ? "default" : "pointer", whiteSpace: "nowrap", display: "flex", alignItems: "center" }}>
                   🖼
                   <input type="file" accept="image/*" onChange={handlePhotoUpload} disabled={lookingUp} style={{ display: "none" }} />
                 </label>
-                <button type="button" onClick={() => setShowScanner(true)} disabled={lookingUp} aria-label="Scan barcode" title="Scan barcode" style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, padding: "8px 10px", fontFamily: "inherit", fontSize: 11, cursor: lookingUp ? "default" : "pointer", display: "flex", alignItems: "center" }}>
+                <button type="button" onClick={() => setShowScanner(true)} disabled={lookingUp} aria-label="Scan barcode" title="Scan barcode" style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, flex: 1, justifyContent: "center", padding: "11px 0", fontFamily: "inherit", fontSize: 13, cursor: lookingUp ? "default" : "pointer", display: "flex", alignItems: "center" }}>
                   <svg width="18" height="14" viewBox="0 0 18 14" fill="currentColor" aria-hidden="true"><rect x="0" width="2" height="14" /><rect x="3.5" width="1" height="14" /><rect x="6" width="2.5" height="14" /><rect x="10" width="1" height="14" /><rect x="12.5" width="2" height="14" /><rect x="16" width="2" height="14" /></svg>
                 </button>
               </div>
@@ -1559,6 +1561,7 @@ export default function FoodTracker() {
                   ))}
                 </div>
               )}
+              </div>
               <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
                 {["homemade", "restaurant"].map(style => (
                   <button key={style} type="button" onClick={() => setPrepStyle(p => (p === style ? null : style))}
