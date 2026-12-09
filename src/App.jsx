@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import {
   dayDeficit, completeRows, cumAtOrBefore, avgDeficitOver,
@@ -7,6 +7,10 @@ import {
   medianIntake, lowLogThreshold, isSuspiciouslyLow, suspiciousLowDays,
 } from "./lib/insights.js";
 import { pickBurned } from "./lib/burn.js";
+import { offToMacros } from "./lib/barcode.js";
+
+// Lazy: the barcode decoder is about 1 MB and only needed when scanning.
+const BarcodeScanner = lazy(() => import("./BarcodeScanner.jsx"));
 
 const API = "";  // empty = same host
 // Auth lives in an HttpOnly cookie set by /api/login. Browser sends it
@@ -808,6 +812,7 @@ export default function FoodTracker() {
   const [favoriteModal, setFavoriteModal] = useState(null); // { fav, editing }
   const [aiPortion, setAiPortion] = useState(null); // { name, unit, base_amount, calories, ... }
   const [aiAmount, setAiAmount] = useState("");
+  const [showScanner, setShowScanner] = useState(false);
   const aiTraceRef = useRef(null); // last AI fill, compared against what actually gets saved
   const [targets, setTargets] = useState({ calories: 2175, protein: 168, carbs: 185, fat: 68 });
   const [showWhoopPrompt, setShowWhoopPrompt] = useState(false);
@@ -1041,6 +1046,26 @@ export default function FoodTracker() {
     e.target.value = ""; // allow re-upload of same file
   };
 
+  // Barcode scan: look the product up in Open Food Facts (no AI call) and
+  // reuse the AI portion dialog so the amount can be adjusted before saving.
+  const handleBarcode = async (code) => {
+    setShowScanner(false);
+    setLookingUp(true);
+    try {
+      const res = await apiFetch(`${API}/api/extract-macros`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "barcode", code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || `API ${res.status}`);
+      if (!data.found) throw new Error(`No product on file for ${code}. Use a photo of the label instead.`);
+      const macros = offToMacros(data.product);
+      if (macros.error) throw new Error(macros.error);
+      openAiPortion(macros, "barcode", code);
+    } catch (e) { alert(`Barcode lookup failed: ${e.message}`); }
+    setLookingUp(false);
+  };
+
   // Confirm the AI portion: scale macros to user's amount and fill the add form.
   const applyAiPortion = () => {
     if (!aiPortion) return;
@@ -1068,7 +1093,8 @@ export default function FoodTracker() {
     }));
     // Remember what the AI filled in, so handleAdd can log any correction the
     // user makes before saving — that delta is training data for the prompts.
-    aiTraceRef.current = {
+    // Barcode fills are label data, not an AI guess, so they stay out of the AI feedback log.
+    aiTraceRef.current = aiPortion._source === "barcode" ? null : {
       source: aiPortion._source || "text",
       input_hint: aiPortion._hint || "",
       ai_result: { name: finalName, amount: amt, unit: aiPortion.unit, per_base: { calories: aiPortion.calories, protein: aiPortion.protein, carbs: aiPortion.carbs, fat: aiPortion.fat, base_amount: aiPortion.base_amount }, ...scaled },
@@ -1249,6 +1275,12 @@ export default function FoodTracker() {
         />
       )}
 
+      {showScanner && (
+        <Suspense fallback={null}>
+          <BarcodeScanner onDetected={handleBarcode} onClose={() => setShowScanner(false)} />
+        </Suspense>
+      )}
+
       {aiPortion && (() => {
         const base = parseFloat(aiPortion.base_amount) || 1;
         const amt = parseFloat(aiAmount) || 0;
@@ -1261,14 +1293,38 @@ export default function FoodTracker() {
         return (
           <div style={overlayStyle} onClick={() => setAiPortion(null)}>
             <div style={cardStyle} onClick={(e) => e.stopPropagation()}>
-              <div style={{ fontSize: 10, color: "#b4cd85", letterSpacing: 3, marginBottom: 6 }}>AI ESTIMATE</div>
+              <div style={{ fontSize: 10, color: "#b4cd85", letterSpacing: 3, marginBottom: 6 }}>{aiPortion._source === "barcode" ? "BARCODE · OPEN FOOD FACTS" : "AI ESTIMATE"}</div>
               <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 4 }}>{aiPortion.name}</div>
               <div style={{ fontSize: 11, color: "#8b8c7f", marginBottom: 16 }}>
                 {aiPortion.calories} cal · {aiPortion.protein}p / {aiPortion.carbs}c / {aiPortion.fat}f per {aiPortion.base_amount} {unitLabel}
+                {aiPortion.serving_label && <div style={{ marginTop: 4 }}>{aiPortion.serving_label}</div>}
               </div>
 
               <div style={{ fontSize: 10, color: "#8b8c7f", letterSpacing: 2, marginBottom: 4 }}>HOW MUCH DID YOU HAVE? ({unitLabel.toUpperCase()})</div>
-              <input type="number" step="any" autoFocus value={aiAmount} onChange={(e) => setAiAmount(e.target.value)} style={inputBox} />
+              {(() => {
+                // Quick picks are multiples of the base amount (1 serving -> ½, 1, 1½, 2, 3;
+                // 4 oz -> 2, 4, 6, 8, 12). The +/- buttons move half a base at a time.
+                const tidy = (n) => String(Math.round(n * 100) / 100);
+                const step = base / 2;
+                const nudge = (dir) => setAiAmount(tidy(Math.max(step, (parseFloat(aiAmount) || 0) + dir * step)));
+                const stepBtn = { width: 46, flexShrink: 0, background: "#262a1c", color: "#b4cd85", border: "1px solid #343729", borderRadius: 6, fontFamily: "inherit", fontSize: 20, cursor: "pointer" };
+                const chip = (on) => ({ flex: 1, background: on ? "#b4cd85" : "#14150f", color: on ? "#14150f" : "#a3a396", border: "1px solid #343729", borderRadius: 6, padding: "9px 0", fontFamily: "inherit", fontSize: 13, cursor: "pointer" });
+                return (
+                  <>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button type="button" aria-label="Less" onClick={() => nudge(-1)} style={stepBtn}>−</button>
+                      <input type="number" step="any" inputMode="decimal" value={aiAmount} onChange={(e) => setAiAmount(e.target.value)} style={{ ...inputBox, textAlign: "center", fontSize: 16, boxSizing: "border-box" }} />
+                      <button type="button" aria-label="More" onClick={() => nudge(1)} style={stepBtn}>+</button>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                      {[0.5, 1, 1.5, 2, 3].map((mult) => {
+                        const v = tidy(base * mult);
+                        return <button key={mult} type="button" onClick={() => setAiAmount(v)} style={chip(tidy(amt) === v)}>{v === "0.5" ? "½" : v === "1.5" ? "1½" : v}</button>;
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
 
               <div style={{ background: "#191b12", borderRadius: 8, padding: 12, margin: "14px 0", fontSize: 13 }}>
                 <div style={{ fontSize: 10, color: "#8b8c7f", letterSpacing: 1, marginBottom: 4 }}>WILL ENTER</div>
@@ -1488,6 +1544,9 @@ export default function FoodTracker() {
                   🖼
                   <input type="file" accept="image/*" onChange={handlePhotoUpload} disabled={lookingUp} style={{ display: "none" }} />
                 </label>
+                <button type="button" onClick={() => setShowScanner(true)} disabled={lookingUp} aria-label="Scan barcode" title="Scan barcode" style={{ background: lookingUp ? "#343729" : "#262a1c", color: lookingUp ? "#8b8c7f" : "#b4cd85", border: "1px solid #c9dd9e", borderRadius: 6, padding: "8px 10px", fontFamily: "inherit", fontSize: 11, cursor: lookingUp ? "default" : "pointer", display: "flex", alignItems: "center" }}>
+                  <svg width="18" height="14" viewBox="0 0 18 14" fill="currentColor" aria-hidden="true"><rect x="0" width="2" height="14" /><rect x="3.5" width="1" height="14" /><rect x="6" width="2.5" height="14" /><rect x="10" width="1" height="14" /><rect x="12.5" width="2" height="14" /><rect x="16" width="2" height="14" /></svg>
+                </button>
               </div>
               {matchingFoods.length > 0 && form.name && !form.calories && (
                 <div style={{ position: "absolute", top: "100%", left: 0, right: 0, background: "#1d1f16", border: "1px solid #343729", borderRadius: 6, marginTop: 2, zIndex: 50, boxShadow: "0 4px 12px rgba(0,0,0,0.45)" }}>
@@ -1508,7 +1567,7 @@ export default function FoodTracker() {
                   </button>
                 ))}
               </div>
-              {!form.calories && <div style={{ fontSize: 10, color: "#6d6e63", marginTop: 4 }}>Type to autocomplete · AI for text lookup · 📷 snap a photo · 🖼 pick from library</div>}
+              {!form.calories && <div style={{ fontSize: 10, color: "#6d6e63", marginTop: 4 }}>Type to autocomplete · AI for text lookup · 📷 snap a photo · 🖼 pick from library · ▮▯▮ scan a barcode</div>}
             </div>
             {[["Calories","calories","number"],["Protein (g)","protein","number"],["Carbs (g)","carbs","number"],["Fat (g)","fat","number"]].map(([label, key, type]) => (
               <div key={key} style={{ marginBottom: 10 }}>
