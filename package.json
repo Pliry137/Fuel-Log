@@ -4,11 +4,13 @@
   "private": true,
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
+    "barcode-detector": "^3.2.5",
     "cors": "^2.8.5",
     "express": "^4.18.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "recharts": "^2.8.0"
+    "recharts": "^2.8.0",
+    "zxing-wasm": "3.1.8"
   },
   "scripts": {
     "start": "vite",

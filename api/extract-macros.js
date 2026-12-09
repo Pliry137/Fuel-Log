@@ -38,6 +38,51 @@ async function checkRateLimit(req) {
   return { ok: true };
 }
 
+// Product lookup by barcode from Open Food Facts (free, open database).
+// Proxied here instead of called from the browser so we can send the
+// identifying User-Agent their API asks for. Returns the raw product fields;
+// src/lib/barcode.js turns them into the app's macro shape.
+async function handleBarcode(req, res) {
+  const code = String((req.body || {}).code || '').replace(/\D/g, '');
+  if (![8, 12, 13, 14].includes(code.length)) return res.status(400).json({ error: 'Not a valid barcode number' });
+  const rl = await checkRateLimit(req);
+  if (!rl.ok) {
+    res.setHeader('Retry-After', String(rl.retryAfter));
+    return res.status(429).json({ error: `Rate limit: ${RATE_LIMIT_PER_MIN}/min. Wait ${rl.retryAfter}s.` });
+  }
+  const fields = 'product_name,brands,serving_size,serving_quantity_unit,product_quantity_unit,nutriments';
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=${fields}`, {
+      headers: { 'User-Agent': 'FuelLog/1.0 (personal nutrition tracker; github.com/Pliry137/Fuel-Log)' },
+      signal: AbortSignal.timeout(8000),
+    });
+    // Open Food Facts answers 404 for an unknown barcode.
+    if (r.status === 404) return res.json({ found: false });
+    if (!r.ok) return res.status(502).json({ error: `Open Food Facts ${r.status}` });
+    const data = await r.json();
+    if (data.status !== 1 || !data.product) return res.json({ found: false });
+    const p = data.product;
+    const n = p.nutriments || {};
+    const keep = {};
+    for (const k of ['energy-kcal', 'energy-kj', 'energy', 'proteins', 'carbohydrates', 'fat']) {
+      for (const basis of ['serving', '100g']) {
+        if (n[`${k}_${basis}`] != null) keep[`${k}_${basis}`] = n[`${k}_${basis}`];
+      }
+    }
+    return res.json({
+      found: true,
+      product: {
+        product_name: p.product_name, brands: p.brands, serving_size: p.serving_size,
+        serving_quantity_unit: p.serving_quantity_unit, product_quantity_unit: p.product_quantity_unit,
+        nutriments: keep,
+      },
+    });
+  } catch (e) {
+    console.error('Barcode lookup error:', e.message);
+    return res.status(502).json({ error: 'Could not reach Open Food Facts. Try again.' });
+  }
+}
+
 // Counts today's AI calls for this user and for everyone. Fails OPEN on a
 // database error (the per-minute limit and max_tokens still apply) so a
 // Supabase hiccup doesn't take AI logging down.
@@ -77,6 +122,8 @@ async function handler(req, res) {
   // No Anthropic call and no rate-limit charge — handled before both.
   if ((req.body || {}).action === 'feedback') return handleFeedback(req, res, user);
   if ((req.body || {}).action === 'feedback-list') return handleFeedbackList(req, res, user);
+  // Barcode lookup: Open Food Facts, no Anthropic call, so no AI cap charge.
+  if ((req.body || {}).action === 'barcode') return handleBarcode(req, res);
 
   if (!process.env.ANTHROPIC_API_KEY) {
     return res.status(503).json({ error: 'AI extraction not configured (missing ANTHROPIC_API_KEY)' });
