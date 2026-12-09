@@ -1301,7 +1301,30 @@ export default function FoodTracker() {
               </div>
 
               <div style={{ fontSize: 10, color: "#8b8c7f", letterSpacing: 2, marginBottom: 4 }}>HOW MUCH DID YOU HAVE? ({unitLabel.toUpperCase()})</div>
-              <input type="number" step="any" autoFocus value={aiAmount} onChange={(e) => setAiAmount(e.target.value)} style={inputBox} />
+              {(() => {
+                // Quick picks are multiples of the base amount (1 serving -> ½, 1, 1½, 2, 3;
+                // 4 oz -> 2, 4, 6, 8, 12). The +/- buttons move half a base at a time.
+                const tidy = (n) => String(Math.round(n * 100) / 100);
+                const step = base / 2;
+                const nudge = (dir) => setAiAmount(tidy(Math.max(step, (parseFloat(aiAmount) || 0) + dir * step)));
+                const stepBtn = { width: 46, flexShrink: 0, background: "#262a1c", color: "#b4cd85", border: "1px solid #343729", borderRadius: 6, fontFamily: "inherit", fontSize: 20, cursor: "pointer" };
+                const chip = (on) => ({ flex: 1, background: on ? "#b4cd85" : "#14150f", color: on ? "#14150f" : "#a3a396", border: "1px solid #343729", borderRadius: 6, padding: "9px 0", fontFamily: "inherit", fontSize: 13, cursor: "pointer" });
+                return (
+                  <>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button type="button" aria-label="Less" onClick={() => nudge(-1)} style={stepBtn}>−</button>
+                      <input type="number" step="any" inputMode="decimal" value={aiAmount} onChange={(e) => setAiAmount(e.target.value)} style={{ ...inputBox, textAlign: "center", fontSize: 16, boxSizing: "border-box" }} />
+                      <button type="button" aria-label="More" onClick={() => nudge(1)} style={stepBtn}>+</button>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                      {[0.5, 1, 1.5, 2, 3].map((mult) => {
+                        const v = tidy(base * mult);
+                        return <button key={mult} type="button" onClick={() => setAiAmount(v)} style={chip(tidy(amt) === v)}>{v === "0.5" ? "½" : v === "1.5" ? "1½" : v}</button>;
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
 
               <div style={{ background: "#191b12", borderRadius: 8, padding: 12, margin: "14px 0", fontSize: 13 }}>
                 <div style={{ fontSize: 10, color: "#8b8c7f", letterSpacing: 1, marginBottom: 4 }}>WILL ENTER</div>
