@@ -198,11 +198,13 @@ Other rules:
       body: JSON.stringify({
         // Images need real vision accuracy (label transcription) — use sonnet.
         // Plain-text lookups ("6 oz salmon") are easy — haiku is fine and cheaper.
-        model: image ? 'claude-sonnet-5-5' : 'claude-haiku-4-5',
-        // Sonnet 5.5 thinks by default and thinking counts against max_tokens.
-        // between_tools turns off up-front thinking (haiku rejects the field).
-        ...(image ? { thinking: { type: 'between_tools' } } : {}),
-        max_tokens: image ? 2000 : 600,
+        model: image ? 'claude-sonnet-5-5' : 'claude-haiku-5-5',
+        // Both 5.5 models think by default and thinking counts against max_tokens.
+        // The off switch differs per model: Sonnet 5.5 takes between_tools and
+        // rejects disabled; Haiku 5.5 takes disabled and rejects between_tools.
+        thinking: { type: image ? 'between_tools' : 'disabled' },
+        // Haiku 5.5's tokenizer counts ~30% more tokens for the same text.
+        max_tokens: image ? 2000 : 1000,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }],
       }),

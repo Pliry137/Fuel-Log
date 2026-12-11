@@ -161,8 +161,11 @@ Always round to integers. If portion is genuinely ambiguous, estimate conservati
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'claude-haiku-4-5',
-        max_tokens: 300,
+        model: 'claude-haiku-5-5',
+        // Haiku 5.5 thinks by default and thinking counts against max_tokens.
+        thinking: { type: 'disabled' },
+        // Its tokenizer counts ~30% more tokens for the same text.
+        max_tokens: 600,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }],
       }),
