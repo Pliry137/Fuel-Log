@@ -4,6 +4,7 @@ import {
   deficitToLbsPerWeek, estimateCurrentWeight, weeksToGoal,
   protStats, avgLastN,
   medianIntake, lowLogThreshold, isSuspiciouslyLow, suspiciousLowDays,
+  weighInsInWindow, scaleRateLbPerWeek, weightChartPoints,
 } from './insights.js';
 
 // Build rows from [{date, deficit, protein?}] with running cumulativeDeficit.
@@ -194,5 +195,49 @@ describe('under-logging challenge', () => {
     const rows = mkCal([1800, 900, 1900, 800, 2000]);
     expect(suspiciousLowDays(rows, 5, 1200)).toEqual(['2026-08-02', '2026-08-04']);
     expect(suspiciousLowDays(rows, 2, 1200)).toEqual(['2026-08-04']);
+  });
+});
+
+describe('scale trend', () => {
+  const w = (date, weight_lb) => ({ date, weight_lb });
+
+  it('windows back from the most recent weigh-in, not from today', () => {
+    const ins = [w('2026-05-26', 215), w('2026-11-20', 211), w('2026-12-01', 210), w('2026-12-14', 209)];
+    expect(weighInsInWindow(ins, 28).map(x => x.date)).toEqual(['2026-11-20', '2026-12-01', '2026-12-14']);
+    expect(weighInsInWindow([], 28)).toEqual([]);
+  });
+
+  it('fits a line: steady 1 lb/week loss reads as -1', () => {
+    const ins = [w('2026-11-16', 212), w('2026-11-23', 211), w('2026-11-30', 210), w('2026-12-07', 209), w('2026-12-14', 208)];
+    expect(scaleRateLbPerWeek(ins, 35)).toBeCloseTo(-1, 5);
+  });
+
+  it('reads a gain as positive and ignores weigh-ins outside the window', () => {
+    const ins = [w('2026-06-01', 230), w('2026-12-01', 208), w('2026-12-08', 208.5), w('2026-12-14', 209)];
+    const rate = scaleRateLbPerWeek(ins, 28);
+    expect(rate).toBeGreaterThan(0.4);
+    expect(rate).toBeLessThan(0.7);
+  });
+
+  it('is not thrown far off by one noisy day', () => {
+    const ins = [w('2026-11-16', 212), w('2026-11-23', 211), w('2026-11-30', 213), w('2026-12-07', 209), w('2026-12-14', 208)];
+    const rate = scaleRateLbPerWeek(ins, 35);
+    expect(rate).toBeLessThan(-0.5);
+    expect(rate).toBeGreaterThan(-1.5);
+  });
+
+  it('returns null when there is too little data to mean anything', () => {
+    expect(scaleRateLbPerWeek([], 28)).toBeNull();
+    expect(scaleRateLbPerWeek([w('2026-12-13', 210), w('2026-12-14', 209)], 28)).toBeNull();
+    // three weigh-ins, but all inside three days: water noise, not a trend
+    expect(scaleRateLbPerWeek([w('2026-12-12', 211), w('2026-12-13', 209), w('2026-12-14', 210)], 28)).toBeNull();
+  });
+
+  it('builds time-axis chart points, optionally limited to a window', () => {
+    const ins = [w('2026-05-26', 215), w('2026-12-01', 210), w('2026-12-14', 209)];
+    const all = weightChartPoints(ins);
+    expect(all).toHaveLength(3);
+    expect(all[2]).toEqual({ t: Date.UTC(2026, 11, 14), date: '2026-12-14', weight: 209 });
+    expect(weightChartPoints(ins, 30)).toHaveLength(2);
   });
 });
