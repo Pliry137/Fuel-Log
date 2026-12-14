@@ -4,7 +4,7 @@ import {
   dayDeficit, completeRows, cumAtOrBefore, avgDeficitOver,
   deficitToLbsPerWeek, estimateCurrentWeight, weeksToGoal,
   protStats as protStatsOver, avgLastN,
-  medianIntake, lowLogThreshold, isSuspiciouslyLow, suspiciousLowDays,
+  medianIntake, lowLogThreshold, isSuspiciouslyLow, suspiciousLowDays, scaleRateLbPerWeek, weightChartPoints,
 } from "./lib/insights.js";
 import { pickBurned } from "./lib/burn.js";
 import { offToMacros } from "./lib/barcode.js";
@@ -324,6 +324,54 @@ function SetupWizard({ me, onDone }) {
 
 // Insights: connects intake/burn data to actual body measurements.
 // Everything here is honest about what's measured vs. estimated.
+// Actual weight over time: one dot per weigh-in on a real time axis, joined by a
+// line. Deliberately no deficit-predicted weight here. That math still runs in
+// the background (and still feeds the AI coach) but is not drawn.
+function WeightTrendCard({ bodyData }) {
+  const [range, setRange] = useState("90");
+  const weighIns = bodyData.filter(b => b.weight_lb != null)
+    .map(b => ({ date: b.date, weight_lb: parseFloat(b.weight_lb) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (!weighIns.length) return null;
+  const points = weightChartPoints(weighIns, range === "all" ? null : Number(range));
+  const first = points[0], last = points[points.length - 1];
+  const change = points.length > 1 ? last.weight - first.weight : null;
+  const dayLabel = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  const card = { background: "#1d1f16", border: "1px solid #343729", borderRadius: 12, padding: 16, marginBottom: 16 };
+  const pill = (on) => ({ background: on ? "#262a1c" : "none", border: on ? "1px solid #4a5138" : "1px solid #343729", color: on ? "#c9dd9e" : "#8b8c7f", borderRadius: 6, padding: "3px 9px", fontFamily: "inherit", fontSize: 10, letterSpacing: 1, cursor: "pointer" });
+  return (
+    <div style={card}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 10, color: "#b5b5a8", letterSpacing: 2 }}>WEIGHT TREND</div>
+        <div style={{ display: "flex", gap: 4 }}>
+          {[["30", "30D"], ["90", "90D"], ["all", "ALL"]].map(([v, l]) => (
+            <button key={v} type="button" onClick={() => setRange(v)} style={pill(range === v)}>{l}</button>
+          ))}
+        </div>
+      </div>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 4 }}>
+        <div style={{ fontSize: 28, fontWeight: 500, color: "#ecebe2", lineHeight: 1 }}>{last.weight.toFixed(1)}</div>
+        <div style={{ fontSize: 11, color: "#8b8c7f" }}>lb on {dayLabel(last.t)}</div>
+      </div>
+      <div style={{ fontSize: 11, color: "#8b8c7f", marginBottom: 12 }}>
+        {change != null
+          ? <><span style={{ color: change <= 0 ? "#b4cd85" : "#d4bd85", fontWeight: 500 }}>{change > 0 ? "+" : ""}{change.toFixed(1)} lb</span> since {dayLabel(first.t)} · {points.length} weigh-ins</>
+          : "One weigh-in in this range. Log more to see a trend."}
+      </div>
+      {points.length > 1 && (
+        <ResponsiveContainer width="100%" height={180}>
+          <LineChart data={points} margin={{ top: 10, right: 10, left: -14, bottom: 0 }}>
+            <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={dayLabel} tickCount={5} tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
+            <YAxis domain={[(min) => Math.floor(min - 1), (max) => Math.ceil(max + 1)]} allowDecimals={false} tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
+            <Tooltip contentStyle={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 8, fontFamily: "DM Mono", fontSize: 11 }} labelStyle={{ color: "#b5b5a8" }} labelFormatter={dayLabel} formatter={(v) => [`${v} lb`, "weight"]} />
+            <Line type="linear" dataKey="weight" stroke="#8fb3d4" strokeWidth={2} dot={{ fill: "#8fb3d4", r: 4 }} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      )}
+    </div>
+  );
+}
+
 function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, entries, me, onSaveGoals, readOnly }) {
   const fuelMode = me?.preferences?.mode === "fuel";
   const [form, setForm] = useState({ weight: "", waist: "" });
@@ -409,8 +457,17 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
   const lbsPerWeek7 = deficitToLbsPerWeek(avgDeficit7);
   const lastWeigh = weighIns[weighIns.length - 1] || null;
   const estNow = estimateCurrentWeight(lastWeigh, complete);
+  // What is shown comes from the scale, not from deficit math. estNow and the
+  // deficit-predicted series above are still computed (the AI coach reads them)
+  // but are no longer displayed.
+  const scaleRate = scaleRateLbPerWeek(weighIns, 28); // lb/week, negative = losing, null = not enough weigh-ins
+  const currentLb = lastWeigh ? lastWeigh.weight_lb : null;
+  const firstWeigh = weighIns[0] || null;
+  const totalChange = weighIns.length > 1 ? currentLb - firstWeigh.weight_lb : null;
+  const signed = (n) => `${n > 0 ? "+" : ""}${n.toFixed(1)}`;
   const projectTo = (target) => {
-    const weeks = weeksToGoal(estNow, lbsPerWeek, target);
+    if (currentLb != null && currentLb <= target) return "reached";
+    const weeks = weeksToGoal(currentLb, scaleRate != null ? -scaleRate : 0, target);
     if (weeks == null) return null;
     const d = new Date(Date.now() + weeks * 7 * 86400000);
     return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: weeks > 26 ? "numeric" : undefined });
@@ -440,7 +497,7 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
   }
   if (complete.length >= 7 && !fuelMode) {
     if (lbsPerWeek7 > 2.2) {
-      adjustments.push({ tone: "#d4bd85", text: `This week's deficit projects -${lbsPerWeek7.toFixed(1)} lb/week — faster than the ~2 lb/week muscle-safe ceiling. Add ~${Math.round((avgDeficit7 - 1000) / 50) * 50} kcal/day back, ideally as protein or pre-workout carbs.` });
+      adjustments.push({ tone: "#d4bd85", text: `This week's deficit averages ~${Math.round(avgDeficit7)} kcal/day, above the ~1,000 kcal/day muscle-safe ceiling. Add ~${Math.round((avgDeficit7 - 1000) / 50) * 50} kcal/day back, ideally as protein or pre-workout carbs.` });
     } else if (avgDeficit7 <= 0) {
       adjustments.push({ tone: "#d98b8b", text: `You averaged a surplus this week (${Math.round(-avgDeficit7)} kcal/day over maintenance). The 28-day trend can hide this — tighten intake or add activity now, not next week.` });
     } else if (lbsPerWeek7 < 0.4 && lbsPerWeek >= 0.75) {
@@ -456,7 +513,10 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
     // Scale vs deficit math: if actual weight runs above predicted, intake is under-logged.
     const both = chartData.filter(c => c.actual != null && c.predicted != null);
     const lastBoth = both[both.length - 1];
-    if (lastBoth && lastBoth.actual - lastBoth.predicted > 1.5) {
+    // Hidden along with the rest of the projected-weight UI. The gap is still
+    // computed here; flip SHOW_PREDICTED_GAP to bring the note back.
+    const SHOW_PREDICTED_GAP = false;
+    if (SHOW_PREDICTED_GAP && lastBoth && lastBoth.actual - lastBoth.predicted > 1.5) {
       adjustments.push({ tone: "#d4bd85", text: `Scale is ${(lastBoth.actual - lastBoth.predicted).toFixed(1)} lb above what your logged deficit predicts. Most likely you're under-logging intake — audit oils, sauces, and bites you don't weigh.` });
     }
   }
@@ -636,28 +696,13 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
       )}
 
       {weighIns.length > 0 && !fuelMode && <>
-        {/* Scale vs deficit math */}
-        <div style={card}>
-          <div style={lbl}>SCALE VS DEFICIT MATH</div>
-          <div style={{ fontSize: 10, color: "#6d6e63", marginBottom: 14, lineHeight: 1.5 }}>
-            Green = weight predicted by your logged deficit. Dots = actual weigh-ins.
-            If actual drops faster early, that's water. If actual runs above predicted, you're under-logging intake.
-          </div>
-          <ResponsiveContainer width="100%" height={180}>
-            <LineChart data={chartData} margin={{ top: 10, right: 10, left: -14, bottom: 0 }}>
-              <XAxis dataKey="date" tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
-              <YAxis domain={["dataMin - 2", "dataMax + 2"]} tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
-              <Tooltip contentStyle={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 8, fontFamily: "DM Mono", fontSize: 11 }} labelStyle={{ color: "#b5b5a8" }} />
-              <Line type="monotone" dataKey="predicted" name="predicted" stroke="#b4cd85" strokeWidth={2} strokeDasharray="5 3" dot={false} connectNulls />
-              <Line type="monotone" dataKey="actual" name="actual" stroke="#8fb3d4" strokeWidth={0} dot={{ fill: "#8fb3d4", r: 5 }} connectNulls={false} isAnimationActive={false} />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
+        {/* Actual weight over time (replaces the old scale-vs-predicted chart) */}
+        <WeightTrendCard bodyData={bodyData} />
 
         {/* Rate + projections */}
         <div style={card}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={lbl}>CURRENT TRAJECTORY</div>
+            <div style={lbl}>SCALE WEIGHT</div>
             {!goalEdit && !readOnly && (
               <button onClick={startGoalEdit} style={{ background: "#262a1c", border: "1px solid #4a5138", color: "#c9dd9e", borderRadius: 6, cursor: "pointer", fontFamily: "inherit", fontSize: 10, letterSpacing: 1, padding: "4px 10px", marginBottom: 12 }}>
                 {goals.length ? "EDIT GOALS" : "+ SET GOALS"}
@@ -666,18 +711,19 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 14 }}>
             <div>
-              <div style={{ fontSize: 28, fontWeight: 500, color: "#b4cd85", lineHeight: 1 }}>{estNow != null ? estNow.toFixed(1) : "—"}</div>
-              <div style={{ fontSize: 10, color: "#8b8c7f", marginTop: 4 }}>est. weight now (lb)</div>
+              <div style={{ fontSize: 28, fontWeight: 500, color: "#b4cd85", lineHeight: 1 }}>{currentLb != null ? currentLb.toFixed(1) : "—"}</div>
+              <div style={{ fontSize: 10, color: "#8b8c7f", marginTop: 4 }}>current (lb)</div>
             </div>
             <div style={{ textAlign: "center" }}>
-              <div style={{ fontSize: 28, fontWeight: 500, color: lbsPerWeek7 > 2 ? "#d4bd85" : "#b4cd85", lineHeight: 1 }}>{lbsPerWeek7 > 0 ? `-${lbsPerWeek7.toFixed(1)}` : "0"}</div>
-              <div style={{ fontSize: 10, color: "#8b8c7f", marginTop: 4 }}>lb/week (7-day)</div>
+              <div style={{ fontSize: 28, fontWeight: 500, color: scaleRate == null ? "#8b8c7f" : scaleRate < -2 || scaleRate > 0.05 ? "#d4bd85" : "#b4cd85", lineHeight: 1 }}>{scaleRate != null ? signed(scaleRate) : "—"}</div>
+              <div style={{ fontSize: 10, color: "#8b8c7f", marginTop: 4 }}>lb/week (4 wk)</div>
             </div>
             <div style={{ textAlign: "right" }}>
-              <div style={{ fontSize: 28, fontWeight: 500, color: lbsPerWeek > 2 ? "#d4bd85" : "#b4cd85", lineHeight: 1 }}>{lbsPerWeek > 0 ? `-${lbsPerWeek.toFixed(1)}` : "0"}</div>
-              <div style={{ fontSize: 10, color: "#8b8c7f", marginTop: 4 }}>lb/week (21-day)</div>
+              <div style={{ fontSize: 28, fontWeight: 500, color: totalChange == null ? "#8b8c7f" : totalChange <= 0 ? "#b4cd85" : "#d4bd85", lineHeight: 1 }}>{totalChange != null ? signed(totalChange) : "—"}</div>
+              <div style={{ fontSize: 10, color: "#8b8c7f", marginTop: 4 }}>lb since {firstWeigh ? fmt(firstWeigh.date) : "start"}</div>
             </div>
           </div>
+          {scaleRate == null && <div style={{ fontSize: 10, color: "#8b8c7f", marginBottom: 12, lineHeight: 1.5 }}>Weekly rate needs at least 3 weigh-ins spread over a week or more in the last 4 weeks.</div>}
           <div style={{ borderTop: "1px solid #2a2d20", paddingTop: 12, fontSize: 12, lineHeight: 1.9, color: "#b5b5a8" }}>
             {goalEdit ? (
               <>
@@ -707,10 +753,10 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
                 </div>
               ))
             ) : (
-              <div style={{ fontSize: 11, color: "#6d6e63", lineHeight: 1.5 }}>No goal weights set. Tap + SET GOALS to add yours — projections will show an ETA for each.</div>
+              <div style={{ fontSize: 11, color: "#6d6e63", lineHeight: 1.5 }}>No goal weights set. Tap + SET GOALS to add yours. Each one gets a date based on your scale trend.</div>
             )}
           </div>
-          {lbsPerWeek > 2 && <div style={{ fontSize: 10, color: "#d4bd85", marginTop: 10, lineHeight: 1.5 }}>⚠ Losing faster than ~2 lb/week risks muscle. Check protein before celebrating.</div>}
+          {scaleRate != null && scaleRate < -2 && <div style={{ fontSize: 10, color: "#d4bd85", marginTop: 10, lineHeight: 1.5 }}>⚠ Losing faster than ~2 lb/week risks muscle. Check protein before celebrating.</div>}
         </div>
       </>}
 
@@ -1659,10 +1705,7 @@ export default function FoodTracker() {
                       <div style={{ fontSize: 32, fontWeight: 500, color: over ? "#d98b8b" : "#b4cd85", lineHeight: 1 }}>{Math.abs(weekDeficit).toLocaleString()}</div>
                       <div style={{ fontSize: 11, color: "#8b8c7f", marginTop: 4 }}>{over ? "cal surplus" : "cal deficit"}</div>
                     </div>
-                    <div style={{ textAlign: "right" }}>
-                      <div style={{ fontSize: 22, fontWeight: 500, color: over ? "#d98b8b" : "#b4cd85" }}>{over ? "+" : "-"}{Math.abs(estLbs)} lbs</div>
-                      <div style={{ fontSize: 11, color: "#8b8c7f", marginTop: 4 }}>est. weight change</div>
-                    </div>
+                    {/* The deficit-to-pounds estimate (estLbs) is still computed above but no longer shown. */}
                   </div>
                   <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid #343729", display: "flex", justifyContent: "space-between", fontSize: 11, color: "#8b8c7f" }}>
                     <span>Consumed: <span style={{ color: "#b5b5a8" }}>{weekCalories.toLocaleString()}</span></span>
@@ -1731,28 +1774,14 @@ export default function FoodTracker() {
                       <div style={{ fontSize: 36, fontWeight: 500, color: surplus ? "#d98b8b" : "#b4cd85", lineHeight: 1 }}>{Math.abs(cumDeficit).toLocaleString()}</div>
                       <div style={{ fontSize: 11, color: "#8b8c7f", marginTop: 4 }}>total cal {surplus ? "surplus" : "deficit"}</div>
                     </div>
-                    <div style={{ textAlign: "right" }}>
-                      <div style={{ fontSize: 28, fontWeight: 500, color: surplus ? "#d98b8b" : "#b4cd85" }}>{surplus ? "+" : "-"}{Math.abs(cumLbs)} lbs</div>
-                      <div style={{ fontSize: 11, color: "#8b8c7f", marginTop: 4 }}>projected change</div>
-                    </div>
+                    {/* Projected pounds (cumLbs) stay in the data but are no longer shown. */}
                   </div>
                 </div>
               );
             })()}
 
-            {/* Cumulative weight loss trend — hidden in fuel mode */}
-            {!fuelMode && <div style={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 12, padding: 16, marginBottom: 16 }}>
-              <div style={{ fontSize: 10, color: "#b5b5a8", letterSpacing: 2, marginBottom: 4 }}>CUMULATIVE WEIGHT LOSS</div>
-              <div style={{ fontSize: 10, color: "#6d6e63", marginBottom: 16 }}>projected · based on 3500 cal ≈ 1 lb</div>
-              <ResponsiveContainer width="100%" height={180}>
-                <LineChart data={allTimeData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                  <XAxis dataKey="date" tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} tickFormatter={v => `${v} lb`} />
-                  <Tooltip contentStyle={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 8, fontFamily: "DM Mono", fontSize: 11 }} labelStyle={{ color: "#b5b5a8" }} formatter={(v) => [`${v} lbs`, "Projected loss"]} />
-                  <Line type="monotone" dataKey="cumulativeLbs" stroke="#b4cd85" strokeWidth={2} dot={{ fill: "#b4cd85", r: 3 }} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>}
+            {/* Actual weight trend (replaces the projected cumulative-loss chart; cumulativeLbs is still in allTimeData) */}
+            {!fuelMode && <WeightTrendCard bodyData={bodyData} />}
 
             {/* Daily summary */}
             <div style={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 12, padding: 16 }}>

@@ -110,3 +110,43 @@ export function isSuspiciouslyLow(calories, threshold) {
 export function suspiciousLowDays(complete, days, threshold) {
   return complete.slice(-days).filter(r => isSuspiciouslyLow(r.calories, threshold)).map(r => r.rawDate);
 }
+
+// ---- Actual scale trend (no deficit math) ----
+
+const dayNumber = (ymd) => {
+  const [y, m, d] = String(ymd).split('-').map(Number);
+  return Math.round(Date.UTC(y, m - 1, d) / 86400000);
+};
+
+// Weigh-ins that fall inside the trailing `days` window, counted back from the
+// most recent weigh-in (not from today, so a stale log still shows its last trend).
+export function weighInsInWindow(weighIns, days) {
+  if (!weighIns.length) return [];
+  const end = dayNumber(weighIns[weighIns.length - 1].date);
+  return weighIns.filter(w => dayNumber(w.date) > end - days);
+}
+
+// Rate of change on the scale, in lb/week, from a least-squares line through
+// the weigh-ins of the trailing `days` window. Negative = losing.
+// null when there is too little data to mean anything: fewer than `minPoints`
+// weigh-ins, or all of them inside `minSpanDays` (day-to-day water swings of
+// 1 to 3 lb would dominate the slope).
+export function scaleRateLbPerWeek(weighIns, days = 28, minPoints = 3, minSpanDays = 7) {
+  const win = weighInsInWindow(weighIns, days);
+  if (win.length < minPoints) return null;
+  const xs = win.map(w => dayNumber(w.date));
+  if (xs[xs.length - 1] - xs[0] < minSpanDays) return null;
+  const n = win.length;
+  const mx = xs.reduce((s, x) => s + x, 0) / n;
+  const my = win.reduce((s, w) => s + w.weight_lb, 0) / n;
+  let num = 0, den = 0;
+  win.forEach((w, i) => { num += (xs[i] - mx) * (w.weight_lb - my); den += (xs[i] - mx) ** 2; });
+  return den === 0 ? null : (num / den) * 7;
+}
+
+// Chart points for the weight trend: one per weigh-in, on a real time axis
+// (weigh-ins are irregular, so evenly spaced categories would distort the slope).
+export function weightChartPoints(weighIns, days = null) {
+  const src = days ? weighInsInWindow(weighIns, days) : weighIns;
+  return src.map(w => ({ t: dayNumber(w.date) * 86400000, date: w.date, weight: w.weight_lb }));
+}
