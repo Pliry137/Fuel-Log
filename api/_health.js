@@ -1,29 +1,39 @@
 // Apple Health ingest. Underscore prefix = helper, NOT a Vercel function, so
 // it adds nothing to the 12-function limit. Reached via body.js dispatch:
 //   GET  /api/body?kind=health        -> { 'YYYY-MM-DD': {active_kcal, resting_kcal, burned, steps, resting_hr} }
-//   POST /api/body?kind=health        -> upsert { date, active_kcal?, resting_kcal?, steps?, resting_hr?, weight_lb?, weight_date? }
+//   POST /api/body?kind=health        -> upsert { date, active_kcal?, resting_kcal?, steps?, resting_hr?, weight_lb?, weight_time?, weight_date? }
 // weight_lb is today's scale reading from Apple Health (e.g. synced there by the
 // Wyze app). It is written to body_log, the same table as a typed weigh-in.
+// weight_time is when that reading was taken (the Health sample's Start Date in
+// any format); only the phone-local clock time is kept, as HH:MM.
 // Date comes from the Shortcut (phone-local), never server time (Vercel runs UTC).
 const { requireUser, resolveReadUser } = require('./_auth');
 const { db } = require('./_db');
-const { parseWeightLb } = require('./_weight');
+const { parseWeightLb, parseClockTime } = require('./_weight');
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 // Save a scale reading to body_log without touching waist. The Shortcut runs
 // many times a day, so this must be safe to repeat: same value in, same row out.
-// A later reading on the same day replaces the earlier one.
-async function saveWeight(userId, date, weightLb) {
+// When both readings carry a time, the EARLIEST one of the day wins: weight
+// drifts up through the day, so a stray evening weigh-in must not replace the
+// morning one and bend the trend. (A weight typed in the app always overrides.)
+async function saveWeight(userId, date, weightLb, time) {
   const { data: prev } = await db.from('body_log')
-    .select('weight_lb, waist_in').eq('user_id', userId).eq('date', date).maybeSingle();
-  if (prev && prev.weight_lb != null && parseFloat(prev.weight_lb) === weightLb) return { date, weight_lb: weightLb, unchanged: true };
+    .select('weight_lb, waist_in, weigh_time').eq('user_id', userId).eq('date', date).maybeSingle();
+  const sameWeight = prev && prev.weight_lb != null && parseFloat(prev.weight_lb) === weightLb;
+  // Same reading again: keep the time already stored unless this run supplies one.
+  const weighTime = time ?? (sameWeight ? prev.weigh_time ?? null : null);
+  if (sameWeight && weighTime === (prev.weigh_time ?? null)) return { date, weight_lb: weightLb, weigh_time: weighTime, unchanged: true };
+  if (!sameWeight && prev?.weight_lb != null && prev.weigh_time && time && time > prev.weigh_time) {
+    return { date, weight_lb: parseFloat(prev.weight_lb), weigh_time: prev.weigh_time, kept: 'earlier reading', ignored: { weight_lb: weightLb, weigh_time: time } };
+  }
   const { error } = await db.from('body_log').upsert({
-    user_id: userId, date, weight_lb: weightLb, waist_in: prev?.waist_in ?? null,
+    user_id: userId, date, weight_lb: weightLb, weigh_time: weighTime, waist_in: prev?.waist_in ?? null,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'user_id,date' });
   if (error) throw new Error(error.message);
-  return { date, weight_lb: weightLb };
+  return { date, weight_lb: weightLb, weigh_time: weighTime };
 }
 
 const num = (v, lo, hi) => {
@@ -66,7 +76,7 @@ module.exports = async function health(req, res) {
     } else if (weightLb != null) {
       // weight_date lets the Shortcut say which day the reading is from; default is the payload date.
       const weightDate = YMD.test(b.weight_date || '') ? b.weight_date : b.date;
-      try { weight = await saveWeight(user.id, weightDate, weightLb); }
+      try { weight = await saveWeight(user.id, weightDate, weightLb, parseClockTime(b.weight_time)); }
       catch (e) { console.error('Health weight save failed:', e.message); weight = { error: 'could not save weight' }; }
     }
     const inc = {
