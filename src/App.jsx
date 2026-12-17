@@ -43,6 +43,13 @@ async function tryMagicLinkLogin() {
   return true;
 }
 const fmt = (d) => { const [,m,day] = d.split("-"); return `${parseInt(m)}/${parseInt(day)}`; };
+// "06:33" -> "6:33 AM". Weigh-in times are stored phone-local as 24h HH:MM.
+const clock12 = (hhmm) => {
+  const m = /^(\d{1,2}):(\d{2})/.exec(hhmm || "");
+  if (!m) return "";
+  const h = parseInt(m[1], 10);
+  return `${h % 12 === 0 ? 12 : h % 12}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
+};
 
 async function extractMacros({ text, image }) {
   const res = await fetch("/api/extract-macros", {
@@ -330,7 +337,7 @@ function SetupWizard({ me, onDone }) {
 function WeightTrendCard({ bodyData }) {
   const [range, setRange] = useState("90");
   const weighIns = bodyData.filter(b => b.weight_lb != null)
-    .map(b => ({ date: b.date, weight_lb: parseFloat(b.weight_lb) }))
+    .map(b => ({ date: b.date, weight_lb: parseFloat(b.weight_lb), weigh_time: b.weigh_time || null }))
     .sort((a, b) => a.date.localeCompare(b.date));
   if (!weighIns.length) return null;
   const points = weightChartPoints(weighIns, range === "all" ? null : Number(range));
@@ -351,7 +358,7 @@ function WeightTrendCard({ bodyData }) {
       </div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 4 }}>
         <div style={{ fontSize: 28, fontWeight: 500, color: "#ecebe2", lineHeight: 1 }}>{last.weight.toFixed(1)}</div>
-        <div style={{ fontSize: 11, color: "#8b8c7f" }}>lb on {dayLabel(last.t)}</div>
+        <div style={{ fontSize: 11, color: "#8b8c7f" }}>lb on {dayLabel(last.t)}{last.time ? ` at ${clock12(last.time)}` : ""}</div>
       </div>
       <div style={{ fontSize: 11, color: "#8b8c7f", marginBottom: 12 }}>
         {change != null
@@ -363,7 +370,7 @@ function WeightTrendCard({ bodyData }) {
           <LineChart data={points} margin={{ top: 10, right: 10, left: -14, bottom: 0 }}>
             <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={dayLabel} tickCount={5} tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
             <YAxis domain={[(min) => Math.floor(min - 1), (max) => Math.ceil(max + 1)]} allowDecimals={false} tick={{ fill: "#8b8c7f", fontSize: 10, fontFamily: "DM Mono" }} axisLine={false} tickLine={false} />
-            <Tooltip contentStyle={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 8, fontFamily: "DM Mono", fontSize: 11 }} labelStyle={{ color: "#b5b5a8" }} labelFormatter={dayLabel} formatter={(v) => [`${v} lb`, "weight"]} />
+            <Tooltip contentStyle={{ background: "#1d1f16", border: "1px solid #343729", borderRadius: 8, fontFamily: "DM Mono", fontSize: 11 }} labelStyle={{ color: "#b5b5a8" }} labelFormatter={(t, items) => { const time = items?.[0]?.payload?.time; return time ? `${dayLabel(t)}, ${clock12(time)}` : dayLabel(t); }} formatter={(v) => [`${v} lb`, "weight"]} />
             <Line type="linear" dataKey="weight" stroke="#8fb3d4" strokeWidth={2} dot={{ fill: "#8fb3d4", r: 4 }} isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
@@ -420,7 +427,10 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
   const submit = async () => {
     if (!form.weight && !form.waist) return;
     setSaving(true);
-    await onLogBody({ weight_lb: form.weight || null, waist_in: form.waist || null });
+    // Stamp a typed weigh-in with the phone's current clock time (weight varies by time of day).
+    const now = new Date();
+    const time = form.weight ? `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}` : undefined;
+    await onLogBody({ weight_lb: form.weight || null, waist_in: form.waist || null, time });
     setForm({ weight: "", waist: "" });
     setSaving(false);
   };
@@ -606,7 +616,7 @@ function InsightsTab({ bodyData, allTimeData, whoopData, targets, onLogBody, ent
             {saving ? "…" : "SAVE"}
           </button>
         </div>
-        {lastWeigh && <div style={{ fontSize: 10, color: "#6d6e63", marginTop: 8 }}>last weigh-in: {lastWeigh.weight_lb} lb on {fmt(lastWeigh.date)}</div>}
+        {lastWeigh && <div style={{ fontSize: 10, color: "#6d6e63", marginTop: 8 }}>last weigh-in: {lastWeigh.weight_lb} lb on {fmt(lastWeigh.date)}{lastWeigh.weigh_time ? ` at ${clock12(lastWeigh.weigh_time)}` : ""}</div>}
       </div>}
 
       {/* Adjustments: what the last 7 days say to change */}
@@ -851,7 +861,7 @@ export default function FoodTracker() {
   const [whoopData, setWhoopData] = useState({});
   const [appleData, setAppleData] = useState({});
   const [whoopStatus, setWhoopStatus] = useState(null);
-  const [bodyData, setBodyData] = useState([]); // [{ date, weight_lb, waist_in }]
+  const [bodyData, setBodyData] = useState([]); // [{ date, weight_lb, waist_in, weigh_time }]
   const [me, setMe] = useState(null);  // { id, name, preferences }
   const [viewable, setViewable] = useState([]); // accounts that granted us read-only viewing
   const [viewAs, setViewAs] = useState(null);   // null = my own data | {id, name, preferences}

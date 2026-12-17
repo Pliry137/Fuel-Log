@@ -148,5 +148,5 @@ export function scaleRateLbPerWeek(weighIns, days = 28, minPoints = 3, minSpanDa
 // (weigh-ins are irregular, so evenly spaced categories would distort the slope).
 export function weightChartPoints(weighIns, days = null) {
   const src = days ? weighInsInWindow(weighIns, days) : weighIns;
-  return src.map(w => ({ t: dayNumber(w.date) * 86400000, date: w.date, weight: w.weight_lb }));
+  return src.map(w => ({ t: dayNumber(w.date) * 86400000, date: w.date, weight: w.weight_lb, ...(w.weigh_time ? { time: w.weigh_time } : {}) }));
 }
